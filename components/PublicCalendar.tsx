@@ -1,6 +1,7 @@
 // components/PublicCalendar.tsx
 import { useState, useEffect, useRef } from 'react';
 import { Calendar, Clock, MapPin } from 'lucide-react';
+import { fetchCalendarApi } from '../utils/fetchCalendarApi';
 
 interface CalendarEvent {
   id: string;
@@ -47,22 +48,9 @@ export const PublicCalendar = () => {
     }
 
     try {
-      const params = new URLSearchParams();
-      if (manualRefresh) {
-        params.set('manualRefresh', '1');
-      }
-
-      const query = params.toString();
-      const response = await fetch(`/api/public-calendar${query ? `?${query}` : ''}`, {
-        cache: 'no-store'
-      });
-      const data = await response.json();
+      const data = await fetchCalendarApi({ manualRefresh });
       console.log('API Response:', data); // コンソールに出力
       setApiResponse(data); // レスポンス全体を保存
-
-      if (!response.ok) {
-        throw new Error(data.error || 'カレンダーの取得に失敗しました');
-      }
 
       setEvents(data.value || []);
       setLastFetched(typeof data.fetchedAt === 'number' ? data.fetchedAt : null);

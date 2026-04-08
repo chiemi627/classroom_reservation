@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import type { CalendarEvent } from '../types/calendar';
+import { fetchCalendarApi } from '../utils/fetchCalendarApi';
 
 
 export const useCalendarEvents = (currentDate: Date) => {
@@ -21,19 +22,7 @@ export const useCalendarEvents = (currentDate: Date) => {
     }
 
     try {
-      const params = new URLSearchParams();
-      if (manualRefresh) {
-        params.set('manualRefresh', '1');
-      }
-
-      const query = params.toString();
-      const response = await fetch(`/api/public-calendar${query ? `?${query}` : ''}`, {
-        cache: 'no-store'
-      });
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data.error || 'カレンダーの取得に失敗しました');
-      }
+      const data = await fetchCalendarApi({ manualRefresh });
       setEvents(data.value || []);
       setLastFetched(typeof data.fetchedAt === 'number' ? data.fetchedAt : null);
     } catch (err) {
