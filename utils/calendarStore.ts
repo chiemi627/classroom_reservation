@@ -16,8 +16,10 @@ function parseEnvBool(v?: string) {
   return ['1', 'true', 'yes', 'on'].includes(s);
 }
 const hasDbConn = Boolean(process.env.NEON_DATABASE_URL || process.env.DATABASE_URL);
-// enable Neon when explicit env true OR a DB connection string is present
-const useNeon = parseEnvBool(process.env.USE_NEON) || hasDbConn;
+// If USE_NEON is explicitly set, respect it. Otherwise enable Neon when a DB connection string is present.
+const useNeon = process.env.USE_NEON === undefined
+  ? hasDbConn
+  : parseEnvBool(process.env.USE_NEON);
 
 async function ensureNeon() {
   if (pgClient || !useNeon) return;
@@ -109,6 +111,8 @@ type CalendarEvent = {
   description?: string;
 };
 
+export type CacheSource = 'empty' | 'memory' | 'postgres' | 'disk' | 'ics';
+
 // Use a writable directory by default (prefer user-specified env var).
 // In serverless environments (Vercel) the project dir (e.g. /var/task) is
 // read-only — use OS tmpdir instead. Consumers may override with
@@ -123,6 +127,7 @@ let lastFetched: number | null = null;
 let intervalHandle: NodeJS.Timeout | null = null;
 let initialized = false;
 let inFlightFetch: Promise<{ ok: boolean; count?: number; error?: string; keptPrevious?: boolean }> | null = null;
+let cacheSource: CacheSource = 'empty';
 
 const formatEvents = (events: Record<string, any>) => {
   return Object.values(events)
@@ -157,6 +162,7 @@ async function loadFromDisk() {
           const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
           cachedEvents = parsed.events || [];
           lastFetched = parsed.lastFetched ?? Date.now();
+          cacheSource = 'postgres';
           return;
         } catch (e) {
           console.warn('Failed to parse Neon cache, falling back to disk:', e);
@@ -171,6 +177,7 @@ async function loadFromDisk() {
       const parsed = JSON.parse(content);
       cachedEvents = parsed.events || [];
       lastFetched = parsed.lastFetched ?? Date.now();
+      cacheSource = 'disk';
     }
   } catch (e) {
     console.warn('loadFromDisk error:', e);
@@ -282,6 +289,7 @@ async function performFetchAndStore(calendarUrl: string, opts?: { timeoutMs?: nu
 
       cachedEvents = formatted;
       lastFetched = Date.now();
+      cacheSource = 'ics';
       await saveToDisk();
       console.log(`[calendarStore] fetchAndStore success attempt=${i}`);
       return { ok: true, count: cachedEvents.length };
@@ -311,6 +319,14 @@ export function getEvents() {
 
 export function getLastFetched() {
   return lastFetched;
+}
+
+export function getCacheSource(): CacheSource {
+  return cacheSource;
+}
+
+export function isStoreInitialized() {
+  return initialized;
 }
 
 export async function initStore(calendarUrl: string, intervalMs = 5 * 60 * 1000) {
@@ -348,5 +364,7 @@ export default {
   fetchAndStore,
   getEvents,
   getLastFetched,
+  getCacheSource,
+  isStoreInitialized,
   shutdownStore
 };

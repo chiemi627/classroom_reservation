@@ -61,6 +61,8 @@ export default async function handler(
       return res.status(400).json({ error: "カレンダーURLが設定されていません" });
     }
 
+    const wasInitialized = calendarStore.isStoreInitialized();
+
     // ストア初期化（同期 fetch を非同期に変更）
     await calendarStore.initStore(calendarUrl);
 
@@ -155,23 +157,9 @@ export default async function handler(
     // まずはストアからイベントを取得
     let formatedevents = calendarStore.getEvents();
 
-    // もしキャッシュが空なら、短時間だけ同期的にフェッチを試みる（Vercel の一時ファイルや初回起動で空になるため）
-    if (!wantManualRefresh && (!formatedevents || formatedevents.length === 0)) {
-      try {
-  const timeoutMs = 10_000; // 10秒で打ち切る
-  const fetchPromise = calendarStore.fetchAndStore(calendarUrl, { timeoutMs, retries: 1 });
-        const timeoutPromise = new Promise(resolve => setTimeout(() => resolve({ ok: false, error: 'timeout' }), timeoutMs));
-        // @ts-ignore
-        const r = await Promise.race([fetchPromise, timeoutPromise]);
-        if (r && (r as any).ok) {
-          formatedevents = calendarStore.getEvents();
-        } else {
-          console.warn('Synchronous fetchAndStore did not complete or failed:', r);
-        }
-      } catch (e) {
-        console.error('Synchronous fetchAndStore threw:', e);
-      }
-    }
+    const cacheSource = wasInitialized && formatedevents.length > 0
+      ? 'memory'
+      : calendarStore.getCacheSource();
 
     // クエリから start / end（ISO 文字列）を受け取り、範囲でフィルタする
     const { start: startQuery, end: endQuery } = req.query;
@@ -201,7 +189,12 @@ export default async function handler(
       return true;
     });
 
-    res.status(200).json({ value: filtered, fetchedAt: calendarStore.getLastFetched(), manualRefresh: wantManualRefresh });
+    res.status(200).json({
+      value: filtered,
+      fetchedAt: calendarStore.getLastFetched(),
+      manualRefresh: wantManualRefresh,
+      cacheSource,
+    });
 
   } catch (error) {
     console.error('Calendar fetch error:', error);
