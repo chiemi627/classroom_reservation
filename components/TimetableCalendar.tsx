@@ -16,7 +16,7 @@ export const TimetableCalendar = () => {
   const [currentDate, setCurrentDate] = useState(new Date());
 //  const [selectedRooms, setSelectedRooms] = useState<string[]>(ROOMS.map(room => room.id)); // 初期値は全ての部屋を選択
 
-  const { events, loading, error } = useCalendarEvents(currentDate);
+  const { events, loading, refreshing, error, lastFetched, refreshEvents } = useCalendarEvents(currentDate);
   const tableRef = useRef<HTMLDivElement>(null);
   const todayRowRef = useRef<HTMLTableRowElement>(null);
   
@@ -72,6 +72,15 @@ export const TimetableCalendar = () => {
   if (error) return <div className="text-red-500 text-center py-8">エラー: {error}</div>;
 
   const days = getDaysInMonth(currentDate);
+  const lastUpdatedLabel = lastFetched
+    ? new Intl.DateTimeFormat('ja-JP', {
+        month: 'numeric',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false
+      }).format(new Date(lastFetched))
+    : null;
 
   return (
     <div className="p-6 bg-white rounded-xl shadow-lg">
@@ -80,6 +89,11 @@ export const TimetableCalendar = () => {
         onPrevMonth={() => setCurrentDate(new Date(currentDate.setMonth(currentDate.getMonth() - 1)))}
         onNextMonth={() => setCurrentDate(new Date(currentDate.setMonth(currentDate.getMonth() + 1)))}
         onCurrentMonth={() => setCurrentDate(new Date())}
+        onRefresh={() => {
+          void refreshEvents();
+        }}
+        isRefreshing={refreshing}
+        lastUpdatedLabel={lastUpdatedLabel}
         />      
 
         <RoomFilter 

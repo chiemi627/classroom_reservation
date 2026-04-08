@@ -122,6 +122,7 @@ let cachedEvents: CalendarEvent[] = [];
 let lastFetched: number | null = null;
 let intervalHandle: NodeJS.Timeout | null = null;
 let initialized = false;
+let inFlightFetch: Promise<{ ok: boolean; count?: number; error?: string; keptPrevious?: boolean }> | null = null;
 
 const formatEvents = (events: Record<string, any>) => {
   return Object.values(events)
@@ -229,7 +230,7 @@ async function fetchTextWithTimeout(url: string, timeoutMs: number, headers = {}
   }
 }
 
-export async function fetchAndStore(calendarUrl: string, opts?: { timeoutMs?: number; retries?: number }) {
+async function performFetchAndStore(calendarUrl: string, opts?: { timeoutMs?: number; retries?: number }) {
   const timeoutMs = opts?.timeoutMs ?? Number(process.env.CALENDAR_FETCH_TIMEOUT_MS ?? 120000);
   const retries = opts?.retries ?? Number(process.env.CALENDAR_FETCH_RETRIES ?? 3);
   for (let i = 1; i <= retries; i++) {
@@ -290,6 +291,18 @@ export async function fetchAndStore(calendarUrl: string, opts?: { timeoutMs?: nu
       await new Promise(r => setTimeout(r, 1000 * Math.pow(2, i))); // exponential backoff
     }
   }
+}
+
+export async function fetchAndStore(calendarUrl: string, opts?: { timeoutMs?: number; retries?: number }) {
+  if (inFlightFetch) {
+    return inFlightFetch;
+  }
+
+  inFlightFetch = performFetchAndStore(calendarUrl, opts).finally(() => {
+    inFlightFetch = null;
+  });
+
+  return inFlightFetch;
 }
 
 export function getEvents() {

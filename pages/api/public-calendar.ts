@@ -32,11 +32,16 @@ type CalendarEvent = {
   description?: string;
 };
 
+let lastManualRefreshStartedAt = 0;
+const MANUAL_REFRESH_COOLDOWN_MS = 15_000;
+
 export default async function handler(
   req: NextApiRequest,
   res: NextApiResponse
 ) {
   try {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+
     // カレンダーのURL
     const calendarUrl = process.env.PUBLIC_CALENDAR_URL;
 
@@ -46,6 +51,24 @@ export default async function handler(
 
     // ストア初期化（同期 fetch を非同期に変更）
     await calendarStore.initStore(calendarUrl);
+
+    const manualRefreshParam = Array.isArray(req.query.manualRefresh) ? req.query.manualRefresh[0] : req.query.manualRefresh;
+    const wantManualRefresh = manualRefreshParam === '1' || String(manualRefreshParam).toLowerCase() === 'true';
+
+    if (wantManualRefresh) {
+      const now = Date.now();
+      const canStartManualRefresh = now - lastManualRefreshStartedAt >= MANUAL_REFRESH_COOLDOWN_MS;
+
+      if (canStartManualRefresh) {
+        lastManualRefreshStartedAt = now;
+        const timeoutMs = Math.min(Number(process.env.CALENDAR_FETCH_TIMEOUT_MS ?? 120000), 20_000);
+        const refreshResult = await calendarStore.fetchAndStore(calendarUrl, { timeoutMs, retries: 1 });
+
+        if (!refreshResult.ok && calendarStore.getEvents().length === 0) {
+          throw new Error(refreshResult.error || 'カレンダーの更新に失敗しました');
+        }
+      }
+    }
 
     // 強制更新フラグがあれば認証して同期で fetchAndStore を実行する
     const refreshParam = Array.isArray(req.query.refresh) ? req.query.refresh[0] : req.query.refresh;
@@ -100,7 +123,7 @@ export default async function handler(
 
     // キャッシュが空ならバックグラウンドで更新トリガだけ行う（ブロッキング禁止）
     const events = calendarStore.getEvents();
-    if ((!events || events.length === 0)) {
+    if (!wantManualRefresh && (!events || events.length === 0)) {
       // 非同期で更新を起動するが await はしない
       (async () => {
         try {
@@ -119,7 +142,7 @@ export default async function handler(
     let formatedevents = calendarStore.getEvents();
 
     // もしキャッシュが空なら、短時間だけ同期的にフェッチを試みる（Vercel の一時ファイルや初回起動で空になるため）
-    if ((!formatedevents || formatedevents.length === 0)) {
+    if (!wantManualRefresh && (!formatedevents || formatedevents.length === 0)) {
       try {
   const timeoutMs = 10_000; // 10秒で打ち切る
   const fetchPromise = calendarStore.fetchAndStore(calendarUrl, { timeoutMs, retries: 1 });
@@ -164,7 +187,7 @@ export default async function handler(
       return true;
     });
 
-    res.status(200).json({ value: filtered, fetchedAt: calendarStore.getLastFetched() });
+    res.status(200).json({ value: filtered, fetchedAt: calendarStore.getLastFetched(), manualRefresh: wantManualRefresh });
 
   } catch (error) {
     console.error('Calendar fetch error:', error);
