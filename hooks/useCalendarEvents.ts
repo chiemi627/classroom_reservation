@@ -9,7 +9,6 @@ export const useCalendarEvents = (currentDate: Date) => {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [lastFetched, setLastFetched] = useState<number | null>(null);
-  const hasHandledInitialLoad = useRef(false);
 
   const fetchEvents = async (options?: { manualRefresh?: boolean }) => {
     const manualRefresh = options?.manualRefresh ?? false;
@@ -34,11 +33,7 @@ export const useCalendarEvents = (currentDate: Date) => {
   };
 
   useEffect(() => {
-    const navigationEntry = window.performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined;
-    const shouldManualRefresh = !hasHandledInitialLoad.current && navigationEntry?.type === 'reload';
-
-    hasHandledInitialLoad.current = true;
-    void fetchEvents({ manualRefresh: shouldManualRefresh });
+    void fetchEvents();
   }, [currentDate]);
 
   return {

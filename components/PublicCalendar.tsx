@@ -1,5 +1,5 @@
 // components/PublicCalendar.tsx
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect } from 'react';
 import { Calendar, Clock, MapPin } from 'lucide-react';
 import { fetchCalendarApi } from '../utils/fetchCalendarApi';
 
@@ -27,14 +27,9 @@ export const PublicCalendar = () => {
   const [error, setError] = useState<string | null>(null);
   const [apiResponse, setApiResponse] = useState<any>(null); // APIレスポンス全体を保存
   const [lastFetched, setLastFetched] = useState<number | null>(null);
-  const hasHandledInitialLoad = useRef(false);
 
   useEffect(() => {
-    const navigationEntry = window.performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined;
-    const shouldManualRefresh = !hasHandledInitialLoad.current && navigationEntry?.type === 'reload';
-
-    hasHandledInitialLoad.current = true;
-    void fetchEvents({ manualRefresh: shouldManualRefresh });
+    void fetchEvents();
   }, []);
 
   const fetchEvents = async (options?: { manualRefresh?: boolean }) => {
