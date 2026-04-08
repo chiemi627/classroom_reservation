@@ -2,6 +2,10 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
 import calendarStore from '../../utils/calendarStore';
 
+export const config = {
+  maxDuration: 60,
+};
+
 // iCalのイベント型定義
 interface ICalEvent {
   type: string;
@@ -32,8 +36,16 @@ type CalendarEvent = {
   description?: string;
 };
 
+type RefreshResult = {
+  ok: boolean;
+  count?: number;
+  error?: string;
+  keptPrevious?: boolean;
+};
+
 let lastManualRefreshStartedAt = 0;
 const MANUAL_REFRESH_COOLDOWN_MS = 15_000;
+const MANUAL_REFRESH_WAIT_MS = 45_000;
 
 export default async function handler(
   req: NextApiRequest,
@@ -61,8 +73,10 @@ export default async function handler(
 
       if (canStartManualRefresh) {
         lastManualRefreshStartedAt = now;
-        const timeoutMs = Math.min(Number(process.env.CALENDAR_FETCH_TIMEOUT_MS ?? 120000), 20_000);
-        const refreshResult = await calendarStore.fetchAndStore(calendarUrl, { timeoutMs, retries: 1 });
+        const timeoutMs = Math.min(Number(process.env.CALENDAR_FETCH_TIMEOUT_MS ?? 120000), MANUAL_REFRESH_WAIT_MS);
+        const refreshPromise = calendarStore.fetchAndStore(calendarUrl, { timeoutMs, retries: 1 }) as Promise<RefreshResult>;
+        const timeoutPromise = new Promise<RefreshResult>(resolve => setTimeout(() => resolve({ ok: false, error: 'manual-refresh-timeout' }), timeoutMs));
+        const refreshResult = await Promise.race([refreshPromise, timeoutPromise]);
 
         if (!refreshResult.ok && calendarStore.getEvents().length === 0) {
           throw new Error(refreshResult.error || 'カレンダーの更新に失敗しました');
