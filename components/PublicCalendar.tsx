@@ -28,10 +28,6 @@ export const PublicCalendar = () => {
   const [apiResponse, setApiResponse] = useState<any>(null); // APIレスポンス全体を保存
   const [lastFetched, setLastFetched] = useState<number | null>(null);
 
-  useEffect(() => {
-    void fetchEvents();
-  }, []);
-
   const fetchEvents = async (options?: { manualRefresh?: boolean }) => {
     const manualRefresh = options?.manualRefresh ?? false;
 
@@ -57,6 +53,10 @@ export const PublicCalendar = () => {
       setRefreshing(false);
     }
   };
+
+  useEffect(() => {
+    void fetchEvents();
+  }, []);
 
   const formatDate = (dateString: string) => {
     return new Intl.DateTimeFormat('ja-JP', {
