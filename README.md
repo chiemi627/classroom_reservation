@@ -19,7 +19,7 @@
 - `pages/api/public-calendar.ts` — API エンドポイント（範囲フィルタ／refresh トークン検証）
 - `utils/calendarStore.ts` — 取得・パース・キャッシュのロジック（ディスク保存）
 - `cache/public-calendar.json` — パース済みキャッシュ（自動生成）
-- `.github/workflows/refresh-calendar.yml` — GitHub Actions で 5 分毎にキャッシュ更新を叩くワークフロー
+- `.github/workflows/refresh-calendar.yml` — GitHub Actions で 10 分毎にキャッシュ更新を叩くワークフロー
 
 環境変数
 ----------------
@@ -74,7 +74,7 @@ curl -s 'http://localhost:3000/api/public-calendar?start=2025-11-01&end=2025-11-
   - そこでこのリポジトリには GitHub Actions ワークフロー（`.github/workflows/refresh-calendar.yml`）を用意しました。
   - 手順:
     1. GitHub リポジトリの Secrets に `CALENDAR_REFRESH_TOKEN` と `SITE_URL` を登録（`SITE_URL` は `my-app.vercel.app` のようにホスト名だけでOK）。
-    2. ワークフローが 5 分毎に `https://$SITE_URL/api/public-calendar?refresh=1&token=$CALENDAR_REFRESH_TOKEN` を叩いてキャッシュを更新します。
+    2. ワークフローが 10 分毎に `https://$SITE_URL/api/public-calendar?refresh=1&token=$CALENDAR_REFRESH_TOKEN` を叩いてキャッシュを更新します。
 
 セキュリティと注意点
 ----------------

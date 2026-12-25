@@ -10,6 +10,7 @@ import { expandRecurrence } from './expandRecurrence';
 
 // --- Neon / Postgres support (dynamic, optional) ---
 let pgClient: any = null;
+let pgConnecting: Promise<void> | null = null;
 // parse env bool reliably: accept 1/true/yes/on (case-insensitive)
 function parseEnvBool(v?: string) {
   if (!v) return false;
@@ -24,6 +25,13 @@ const useNeon = process.env.USE_NEON === undefined
 
 async function ensureNeon() {
   if (pgClient || !useNeon) return;
+  pgConnecting ??= connectNeon().finally(() => {
+    pgConnecting = null;
+  });
+  return pgConnecting;
+}
+
+async function connectNeon() {
   try {
     console.log('[calendarStore] ensureNeon start', { useNeon, hasDbConn: Boolean(process.env.NEON_DATABASE_URL || process.env.DATABASE_URL) });
     // dynamic import so local dev without pg doesn't crash
@@ -31,7 +39,17 @@ async function ensureNeon() {
     const { Client } = await import('pg');
     const conn = process.env.NEON_DATABASE_URL ?? process.env.DATABASE_URL;
     if (!conn) throw new Error('Neon connection string not found (NEON_DATABASE_URL or DATABASE_URL)');
-    const client = new Client({ connectionString: conn, ssl: { rejectUnauthorized: false } });
+    const client = new Client({
+      connectionString: conn,
+      ssl: { rejectUnauthorized: false },
+      connectionTimeoutMillis: 10_000,
+      query_timeout: 15_000,
+    });
+    // 待機中に切断されてもプロセスを落とさず、次のクエリで接続し直す
+    client.on('error', (err: Error) => {
+      console.warn('[calendarStore] Neon connection lost:', err.message);
+      if (pgClient === client) pgClient = null;
+    });
     await client.connect();
     pgClient = client;
     console.log('[calendarStore] connected to Neon (conn present)');
@@ -55,16 +73,30 @@ async function ensureNeon() {
   }
 }
 
+// サーバーレス環境では待機中に接続が切れることがあるため、失敗したら 1 度だけ接続し直す
+async function pgQuery(text: string, params: any[]) {
+  for (let attempt = 1; ; attempt++) {
+    await ensureNeon();
+    if (!pgClient) return null;
+    const client = pgClient;
+    try {
+      return await client.query(text, params);
+    } catch (e) {
+      if (pgClient === client) pgClient = null;
+      client.end().catch(() => {});
+      if (attempt === 2) throw e;
+    }
+  }
+}
+
 async function pgGet(key: string) {
-  await ensureNeon();
-  if (!pgClient) return null;
   try {
     // fetch latest inserted history row for the key
-    const r = await pgClient.query(
+    const r = await pgQuery(
       'SELECT value FROM kv_store_history WHERE key = $1 ORDER BY created_at DESC LIMIT 1',
       [key]
     );
-    if (r.rows.length === 0) return null;
+    if (!r || r.rows.length === 0) return null;
     console.log('[calendarStore] pgGet HIT (history)', key);
     return r.rows[0].value;
   } catch (e) {
@@ -73,22 +105,45 @@ async function pgGet(key: string) {
   }
 }
 
-async function pgSet(key: string, value: string): Promise<boolean> {
-  await ensureNeon();
-  if (!pgClient) {
-    console.warn('[calendarStore] pgSet skipped: no pgClient');
-    return false;
-  }
+async function pgGetLastFetched(key: string): Promise<number | null> {
   try {
-    // insert a new history row (preserve previous versions)
-    await pgClient.query(
-      `INSERT INTO kv_store_history(key, value) VALUES($1, $2)`,
-      [key, JSON.parse(value)]
+    const r = await pgQuery(
+      `SELECT value->>'lastFetched' AS last_fetched FROM kv_store_history WHERE key = $1 ORDER BY created_at DESC LIMIT 1`,
+      [key]
     );
-    console.log('[calendarStore] pgInsert success', key);
+    return Number(r?.rows[0]?.last_fetched) || null;
+  } catch (e) {
+    console.warn('[calendarStore] pgGetLastFetched failed:', (e as any)?.message || e);
+    return null;
+  }
+}
+
+async function pgSave(key: string, payload: { events: CalendarEvent[]; lastFetched: number | null }): Promise<boolean> {
+  try {
+    const value = JSON.stringify(payload);
+    // 予定に変更がなければ最新行の取得時刻だけを更新し、履歴は変更があったときだけ増やす
+    const updated = await pgQuery(
+      `UPDATE kv_store_history SET value = $2::jsonb
+       WHERE id = (SELECT id FROM kv_store_history WHERE key = $1 ORDER BY created_at DESC LIMIT 1)
+         AND value->'events' = $2::jsonb->'events'`,
+      [key, value]
+    );
+    if (!updated) {
+      console.warn('[calendarStore] pgSave skipped: no pgClient');
+      return false;
+    }
+    if (updated.rowCount === 0) {
+      // insert a new history row (preserve previous versions)
+      const inserted = await pgQuery(
+        `INSERT INTO kv_store_history(key, value) VALUES($1, $2::jsonb)`,
+        [key, value]
+      );
+      if (!inserted) return false;
+    }
+    console.log('[calendarStore] pgSave success', key, updated.rowCount === 0 ? 'inserted' : 'unchanged');
     return true;
   } catch (e) {
-    console.error('[calendarStore] pgInsert failed:', (e as any)?.message || e, (e as any)?.stack || '');
+    console.error('[calendarStore] pgSave failed:', (e as any)?.message || e, (e as any)?.stack || '');
     return false;
   }
 }
@@ -112,6 +167,14 @@ type CalendarEvent = {
   description?: string;
 };
 
+export type FetchResult = {
+  ok: boolean;
+  count?: number;
+  error?: string;
+  keptPrevious?: boolean;
+  saved?: boolean;
+};
+
 export type CacheSource = 'empty' | 'memory' | 'postgres' | 'disk' | 'ics';
 
 // Use a writable directory by default (prefer user-specified env var).
@@ -127,7 +190,9 @@ let cachedEvents: CalendarEvent[] = [];
 let lastFetched: number | null = null;
 let intervalHandle: NodeJS.Timeout | null = null;
 let initialized = false;
-let inFlightFetch: Promise<{ ok: boolean; count?: number; error?: string; keptPrevious?: boolean }> | null = null;
+let inFlightFetch: Promise<FetchResult> | null = null;
+let lastReloadCheck = 0;
+const RELOAD_CHECK_INTERVAL_MS = 30_000;
 let cacheSource: CacheSource = 'empty';
 
 const formatEvents = (events: Record<string, any>) => {
@@ -186,28 +251,24 @@ async function loadFromDisk() {
   }
 }
 
-async function saveToDisk() {
-  try {
-    const payload = JSON.stringify({ events: cachedEvents, lastFetched });
-    // Try Neon first
-    if (useNeon) {
-      console.log('[calendarStore] attempting pgSet (neon enabled)', { key: 'public-calendar', eventsCount: cachedEvents.length });
-      try {
-        const ok = await pgSet('public-calendar', payload);
-        console.log('[calendarStore] pgSet result', { ok });
-      } catch (e) {
-        console.warn('Failed to save to Neon, will try disk:', e);
-      }
-    }
+// 戻り値は、次回以降の読み込み元（Neon が有効なら Neon、なければディスク）に保存できたかどうか
+async function saveToDisk(): Promise<boolean> {
+  let saved = false;
+  if (useNeon) {
+    saved = await pgSave('public-calendar', { events: cachedEvents, lastFetched });
+  }
 
-    // Always also try to persist to disk (useful for local/CI)
+  // Always also try to persist to disk (useful for local/CI)
+  try {
     const file = getStorageFile();
     await fs.promises.mkdir(path.dirname(file), { recursive: true });
-    await fs.promises.writeFile(file, payload, 'utf8');
+    await fs.promises.writeFile(file, JSON.stringify({ events: cachedEvents, lastFetched }), 'utf8');
     console.log('[calendarStore] saved to disk:', file);
+    if (!useNeon) saved = true;
   } catch (e) {
     console.warn('saveToDisk error:', e);
   }
+  return saved;
 }
 
 async function backupExistingStorage() {
@@ -239,7 +300,7 @@ async function fetchTextWithTimeout(url: string, timeoutMs: number, headers = {}
   }
 }
 
-async function performFetchAndStore(calendarUrl: string, opts?: { timeoutMs?: number; retries?: number }) {
+async function performFetchAndStore(calendarUrl: string, opts?: { timeoutMs?: number; retries?: number }): Promise<FetchResult> {
   const timeoutMs = opts?.timeoutMs ?? Number(process.env.CALENDAR_FETCH_TIMEOUT_MS ?? 120000);
   const retries = opts?.retries ?? Number(process.env.CALENDAR_FETCH_RETRIES ?? 3);
   for (let i = 1; i <= retries; i++) {
@@ -292,15 +353,16 @@ async function performFetchAndStore(calendarUrl: string, opts?: { timeoutMs?: nu
       cachedEvents = formatted;
       lastFetched = Date.now();
       cacheSource = 'ics';
-      await saveToDisk();
+      const saved = await saveToDisk();
       console.log(`[calendarStore] fetchAndStore success attempt=${i}`);
-      return { ok: true, count: cachedEvents.length };
+      return { ok: true, count: cachedEvents.length, saved };
     } catch (err: any) {
       console.warn(`[calendarStore] ICS fetch attempt ${i} failed:`, err?.message || err);
       if (i === retries) return { ok: false, error: err?.message || String(err) };
       await new Promise(r => setTimeout(r, 1000 * Math.pow(2, i))); // exponential backoff
     }
   }
+  return { ok: false, error: 'no fetch attempts were made' };
 }
 
 export async function fetchAndStore(calendarUrl: string, opts?: { timeoutMs?: number; retries?: number }) {
@@ -313,6 +375,17 @@ export async function fetchAndStore(calendarUrl: string, opts?: { timeoutMs?: nu
   });
 
   return inFlightFetch;
+}
+
+/**
+ * 別のサーバーインスタンスが更新した結果を取り込む。
+ * インスタンスごとにメモリを持つため、これがないと古い予定を返し続けることがある。
+ */
+export async function reloadIfStale() {
+  if (!useNeon || Date.now() - lastReloadCheck < RELOAD_CHECK_INTERVAL_MS) return;
+  lastReloadCheck = Date.now();
+  const latest = await pgGetLastFetched('public-calendar');
+  if (latest && latest > (lastFetched ?? 0)) await loadFromDisk();
 }
 
 export function getEvents() {
@@ -344,6 +417,10 @@ export async function initStore(calendarUrl: string, intervalMs = 5 * 60 * 1000)
     });
   }
 
+  // Vercel では応答後に処理が止まるため、タイマーでは更新できない。
+  // 定期更新は GitHub Actions（?refresh=1）に任せる。
+  if (process.env.VERCEL) return;
+
   // start interval
   intervalHandle = setInterval(() => {
     fetchAndStore(calendarUrl).then(r => {
@@ -364,6 +441,7 @@ export async function shutdownStore() {
 export default {
   initStore,
   fetchAndStore,
+  reloadIfStale,
   getEvents,
   getLastFetched,
   getCacheSource,

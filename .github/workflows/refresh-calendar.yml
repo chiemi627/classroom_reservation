@@ -22,14 +22,14 @@ jobs:
           echo "Calling ${base}/api/public-calendar?refresh=1"
           resp_file=$(mktemp)
           # save body to file and capture http status
-          http_status=$(curl -sS -w "%{http_code}" -o "$resp_file" \
+          http_status=$(curl -sS --max-time 90 -w "%{http_code}" -o "$resp_file" \
             -H "x-refresh-token: ${TOKEN}" \
-            "${base}/api/public-calendar?refresh=1&fetchTimeoutMs=120000&fetchRetries=5")
+            "${base}/api/public-calendar?refresh=1")
           echo "HTTP status: $http_status"
           echo "Response body:"
           sed -n '1,200p' "$resp_file" || true
-          if [ "$http_status" -ne 200 ] && [ "$http_status" -ne 202 ]; then
-            echo "Non-200/202 response, failing workflow" >&2
+          if [ "$http_status" -ne 200 ]; then
+            echo "Non-200 response, failing workflow" >&2
             cat "$resp_file" >&2
             exit 1
           fi
