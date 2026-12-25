@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import os from 'os';
 import ical from 'node-ical';
+import { expandRecurrence } from './expandRecurrence';
 
 // Vercel KV removed — fallback to Neon/Redis or disk is used instead.
 // If you later want optional KV support, reintroduce dynamic import with
@@ -132,6 +133,7 @@ let cacheSource: CacheSource = 'empty';
 const formatEvents = (events: Record<string, any>) => {
   return Object.values(events)
     .filter((event): event is any => event.type === 'VEVENT')
+    .flatMap(event => expandRecurrence(event))
     .map(event => {
       const [, room, eventName] = event.summary?.match(/\[(\d+)\]\s*(.*)/) || [null, '', event.summary];
       return {
