@@ -8,7 +8,6 @@
   }
   try {
     // dynamic require so local dev without pg won't fail earlier
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
     const { Client } = require('pg');
     const client = new Client({ connectionString: conn, ssl: { rejectUnauthorized: false } });
     await client.connect();
