@@ -45,7 +45,8 @@ type RefreshResult = {
 
 let lastManualRefreshStartedAt = 0;
 const MANUAL_REFRESH_COOLDOWN_MS = 15_000;
-const MANUAL_REFRESH_WAIT_MS = 45_000;
+// maxDuration（60 秒）以内に解析と保存まで終えるための、ICS 取得の上限
+const REFRESH_WAIT_MS = 45_000;
 
 export default async function handler(
   req: NextApiRequest,
@@ -65,6 +66,7 @@ export default async function handler(
 
     // ストア初期化（同期 fetch を非同期に変更）
     await calendarStore.initStore(calendarUrl);
+    await calendarStore.reloadIfStale();
 
     const manualRefreshParam = Array.isArray(req.query.manualRefresh) ? req.query.manualRefresh[0] : req.query.manualRefresh;
     const wantManualRefresh = manualRefreshParam === '1' || String(manualRefreshParam).toLowerCase() === 'true';
@@ -75,7 +77,7 @@ export default async function handler(
 
       if (canStartManualRefresh) {
         lastManualRefreshStartedAt = now;
-        const timeoutMs = Math.min(Number(process.env.CALENDAR_FETCH_TIMEOUT_MS ?? 120000), MANUAL_REFRESH_WAIT_MS);
+        const timeoutMs = Math.min(Number(process.env.CALENDAR_FETCH_TIMEOUT_MS ?? 120000), REFRESH_WAIT_MS);
         const refreshPromise = calendarStore.fetchAndStore(calendarUrl, { timeoutMs, retries: 1 }) as Promise<RefreshResult>;
         const timeoutPromise = new Promise<RefreshResult>(resolve => setTimeout(() => resolve({ ok: false, error: 'manual-refresh-timeout' }), timeoutMs));
         const refreshResult = await Promise.race([refreshPromise, timeoutPromise]);
@@ -101,40 +103,23 @@ export default async function handler(
         return res.status(401).json({ error: 'Unauthorized: invalid refresh token' });
       }
 
-      const timeoutMs = Number(Array.isArray(req.query.fetchTimeoutMs) ? req.query.fetchTimeoutMs[0] : req.query.fetchTimeoutMs) || Number(process.env.CALENDAR_FETCH_TIMEOUT_MS ?? 120000);
-      const retries = Number(Array.isArray(req.query.fetchRetries) ? req.query.fetchRetries[0] : req.query.fetchRetries) || Number(process.env.CALENDAR_FETCH_RETRIES ?? 3);
-
-      // デフォルトでは即時応答（バックグラウンドで更新）を返す。
-      // 長時間ブロッキングして同期で待ちたい場合はクエリに `wait=1` を付け、かつ環境変数 `ALLOW_BLOCKING_REFRESH=1` を設定する必要があります。
-      const waitParam = Array.isArray(req.query.wait) ? req.query.wait[0] : req.query.wait;
-      const wantBlocking = waitParam === '1' || String(waitParam).toLowerCase() === 'true';
-      const allowBlocking = process.env.ALLOW_BLOCKING_REFRESH === '1';
-
-      if (wantBlocking && allowBlocking) {
-        try {
-          const r = await calendarStore.fetchAndStore(calendarUrl, { timeoutMs, retries });
-          if (!r.ok) {
-            return res.status(500).json({ error: 'Refresh failed', details: r.error });
-          }
-          return res.status(200).json({ refreshed: true, count: r.count, fetchedAt: calendarStore.getLastFetched() });
-        } catch (e) {
-          console.error('Forced refresh threw:', e);
-          return res.status(500).json({ error: 'Forced refresh threw an exception' });
-        }
+      // Vercel は応答を返すと処理を止めるため、取得と保存が終わるまで待ってから結果を返す
+      const requestedTimeoutMs = Number(Array.isArray(req.query.fetchTimeoutMs) ? req.query.fetchTimeoutMs[0] : req.query.fetchTimeoutMs) || Number(process.env.CALENDAR_FETCH_TIMEOUT_MS ?? 120000);
+      const result = await calendarStore.fetchAndStore(calendarUrl, {
+        timeoutMs: Math.min(requestedTimeoutMs, REFRESH_WAIT_MS),
+        retries: 1,
+      });
+      if (!result.ok) {
+        return res.status(502).json({ error: 'Refresh failed', details: result.error });
       }
-
-      // 非同期実行パス: バックグラウンドで fetchAndStore を開始して即時 202 を返す
-      (async () => {
-        try {
-          const r = await calendarStore.fetchAndStore(calendarUrl, { timeoutMs, retries });
-          if (!r.ok) console.error('[public-calendar] background refresh failed', r.error);
-          else console.log('[public-calendar] background refresh succeeded, count=', r.count);
-        } catch (e) {
-          console.error('[public-calendar] background refresh threw:', e);
-        }
-      })();
-
-      return res.status(202).json({ accepted: true, note: 'Refresh started in background' });
+      if (result.saved === false) {
+        return res.status(500).json({ error: 'Refresh failed', details: 'fetched but could not be saved' });
+      }
+      return res.status(200).json({
+        refreshed: !result.keptPrevious,
+        count: result.count,
+        fetchedAt: calendarStore.getLastFetched(),
+      });
     }
 
     // キャッシュが空ならバックグラウンドで更新トリガだけ行う（ブロッキング禁止）
